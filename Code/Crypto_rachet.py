@@ -94,5 +94,63 @@ class DoubleRatchetCrypto: # main class for the algorithim
         rk, ck_s = self._kdf_rk(rk, dh_send)
         self.state["root_key"] = rk.hex()
         self.state["send_chain_key"] = ck_s.hex()
-    
+    def _skip_message_keys(self,until: int) -> None: #Advance recieveing chain up to until and cahe 
+        if until - self.state["Nr"] > MAX_SKIP: # intrmeidtae messages
+            raise ValueError("Exceeded maximum skipped message keys.")
+        if not self.state["recv_chain_key"]:
+            return #Nothing to step if receiving chain key is not established yet
+        ck_r = bytes.fromhex(self.state["recv_chain_key"])
+        while self.state["Nr"] < until: # step thorugh each message and save its derived key
+            ck_r = bytes.fromhex(self.state["recv_chain_key"])
+            ck_r, msg_key = self._kdf_ck(ck_r)
+            self.state["recv_chain_key"] = ck_r.hex()
+            self.state["skipped_keys"][self.state["Nr"]] = msg_key.hex()
+            self.state["Nr"] += 1
+        self.state["recieve_chain_key"] = ck_r.hex()
+    def encrypt(self, plaintext: str) -> Dict[str, Any]: #Encrypts a plaintext message and returns a JSON header with the ciphertext and metadata
+       if not self.state["send_chain_key"]: # ensure active sending chain key exists before drviving a msgkey
+            raise ValueError("Sending chain key is not established.") 
+       ck_s = bytes.fromhex(self.state["send_chain_key"]) 
+       next_ck_s,msg_key = self._kdf_ck(ck_s) # advance sending chain key and 1 time msg key
+       self.state["send_chain_key"] = next_ck_s.hex()
+       header = {"dh_pub": self.get_public_key_hex(),"pn": self.state["PN"],"n": self.state["Ns"],}
+       self.state["Ns"] += 1
+       #generate a random 12-byte nonce and serialize the header as AD
+       nonce = os.urandom(12)
+       aad = json.dumps(header,sort_keys=True).encode("utf-8")
+       ciphertext = AESGCM(msg_key).encrypt(nonce, plaintext.encode("utf-8"), ad)
+       return {"header": header, "nonce": nonce.hex(), "ciphertext": ciphertext.hex()}
+       #decryption function for incoming packets, decrypt through locating the correct message key, handling skipped keys, and performing a DH ratchet if necessary
+       #
+    def decrypt(self, packet: Dict[str,Any]) -> str:
+        header = packet["header"]
+        remote_dh= header["dh_pub"]
+        pn = int (header["pn"])
+        n = int(header["n"])
+        ad = json.dumps(header,sort_keys=True).encode("utf-8")
+        skipped_id = f"{remote_dh}:{n}" # consume a previously skipped message key if it exists
+        if skipped_id in self.state["skipped_keys"]:
+            msg_key = bytes.fromhex(self.state["skipped_keys"].pop(skipped_id))
+        else: # Rotate DHchain if sneder introduce a new x25519  public key
+            if remote_dh != self.state["dh_remote"]:
+                self.dh_ratchet(remote_dh)
+                self._skip_message_keys(pn)
+            if n > self.state["Nr"]: # cache intermeidtae keys if incoming counter jumped aheaad of NR
+                self._skip_message_keys(n)
+            if not self.state["recv_chain_key"]:
+                raise ValueError("Receiving chain key is not established.")
+            #steps the recieveing chain forward for the message increments
+            ck_r = bytes.fromhex(self.state["recv_chain_key"])
+            next_ck_r, msg_key = self._kdf_ck(ck_r)
+            self.state["recv_chain_key"] = next_ck_r.hex()
+            self.state["Nr"] += 1
+        #Autheticate header + cipher and decode decrypted bytes to the text
+        plaintext_bytes = AESGCM(msg_key).decrypt(
+            bytes.fronhex(packet["nonce"]),
+            bytes.fromhex(packet["ciphertext"]),
+            ad,
+        )
+        return plaintext_bytes.decode("utf-8")
+
+
         
