@@ -16,7 +16,7 @@ import mysql.connector
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 
-from crypto_ratchet import DoubleRatchetCrypto
+from Crypto_ratchet import DoubleRatchetCrypto
 from network import TcpMessageClient, TcpMessageServer
 from storage import SessionStorage
 
