@@ -20,8 +20,10 @@ SECCOMMSAPP is a Python command-line demonstration of secure two-person messagin
 
 ```text
 Code/
-├── cli.py            # Interactive application and MySQL   account/chat management
-├── Crypto_rachet.py  # X25519 and Double Ratchet implementation
+├── cli.py            # Interactive application and MySQL
+|                       account/chat management
+├── Crypto_rachet.py  # X25519 and Double Ratchet
+|                       implementation
 ├── network.py        # TCP framing, client, and server
 └── storage.py        # Atomic JSON session-state storage
 README.md
