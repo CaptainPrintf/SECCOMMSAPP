@@ -71,7 +71,12 @@ Pass database settings through command-line arguments or environment variables:
 | `--db-password` | `MYSQL_PASSWORD` | empty |
 
 The application will refuse to start if it cannot connect to MySQL.
+## Before You Start
 
+- **Start MySQL first:** Verify the database service is running, `ratchet_messenger` and your SQL user exist, and `--db-password` (or `MYSQL_PASSWORD`) is set—startup fails immediately if the database connection cannot be established.
+- **Clear stale session files:** Delete old `.json` files inside `sessions/` before starting a clean test or demo so prior ratchet states do not interfere with a fresh exchange.
+- **Mind port pairing and message order:** Launch both terminals with opposite `--bind-port` and `--peer-port` values (for example, `5001` <-> `5002`), and have the alphabetically earlier username (`Alice`) send the first message so the responder (`max`) initializes its ratchet cleanly before replying.
+- **Match host IPs to your network setup:** Use `127.0.0.1` for single-machine testing (and Wireshark's loopback adapter if capturing locally), or set `--bind-host` and `--peer-host` to reachable network IPs with open ports if communicating or capturing across machines.
 ## Running Two Users on One Computer
 
 Open two PowerShell terminals in the project root. Each process needs a unique listen port and must point to the other process's port.
@@ -144,5 +149,12 @@ Passwords are stored as PBKDF2-HMAC-SHA256 records with a random 16-byte salt an
 - Out-of-order keys are cached up to a configured limit.
 - Replay and stale packets are rejected or reported as security alerts.
 - Sender ratchet state is rolled back if delivery or authentication fails.
+## Flaws and Implementation
 
+This project is an educational cryptography course demonstration rather than production software. Key current limitations and implementation trade-offs include:
+
+- **Cleartext metadata on the wire:** Outer routing fields (`from`, `to`) and `ACK` frames are sent in cleartext JSON over TCP even though message bodies are encrypted, exposing communication metadata to network observers.
+- **Alphabetical initiator constraint:** Peer roles are derived from alphabetical username order, requiring the alphabetically first user to send the opening message before the peer can reply.
+- **Single-side vs. two-side session resets:** Session files in `sessions/` are local to each process; clearing or resetting session state on only one side while the other side keeps prior ratchet state can break synchronization.
+- **Local file & transport hardening gaps:** Session state and identity keys reside in unencrypted local JSON files, and TCP sockets run without TLS or mutual peer authentication.
 This project is for a cryptography course demonstration. Before using it for real private communication, have its cryptographic and networking design professionally reviewed and add features such as authenticated discovery, forward-secrecy guarantees appropriate to your threat model, secure key storage, and transport/server hardening.
