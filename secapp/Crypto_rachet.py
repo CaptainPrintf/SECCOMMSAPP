@@ -40,7 +40,8 @@ class DoubleRatchetCrypto:
             "PN": 0,
             "skipped_keys": {},
         }
-
+# Derive a new 32-byte root key and 32-byte chain key from the current root key (salt)
+# and the X25519 Diffie-Hellman output using HKDF-SHA256 with domain separation.
     @staticmethod
     def _kdf_rk(rk: bytes, dh_out: bytes) -> Tuple[bytes, bytes]:
         derived = HKDF(
@@ -50,7 +51,8 @@ class DoubleRatchetCrypto:
             info=b"RootChainStep",
         ).derive(dh_out)
         return derived[:32], derived[32:]
-
+# Advance a sending or receiving chain key forward by one step and derive a single-use
+# message key so each message uses fresh key material.
     @staticmethod
     def _kdf_ck(ck: bytes) -> Tuple[bytes, bytes]:
         next_ck = HKDF(
@@ -66,7 +68,8 @@ class DoubleRatchetCrypto:
             info=b"MessageKey",
         ).derive(ck)
         return next_ck, msg_key
-
+# Update the peer public key, compute a new X25519 shared secret, and ratchet the root/chain
+# keys when a new remote ephemeral/identity key arrives.
     @staticmethod
     def _generate_x25519_keypair() -> Tuple[str, str]:
         private_key = X25519PrivateKey.generate()
@@ -80,8 +83,8 @@ class DoubleRatchetCrypto:
             format=serialization.PublicFormat.Raw,
         ).hex()
         return private_hex, public_hex
-    
-
+# Generate a fresh X25519 private key and derive its raw hex private and public keys.
+# Ensure a local X25519 private key exists, then return its raw public key as hex.
     def get_public_key_hex(self) -> str:
         if not self.state.get("dh_private"):
             priv_hex, _ = self._generate_x25519_keypair()
@@ -97,7 +100,7 @@ class DoubleRatchetCrypto:
         shared_secret: bytes,
         peer_pub_hex: Optional[str] = None,
         is_initiator: bool = True,
-    ) -> Dict[str, Any]:
+    ) -> Dict[str, Any]: # Reset session state with a new local DH keypair and the initial shared root key.
         priv_hex, _ = self._generate_x25519_keypair()
         rk_bytes = (
             shared_secret
@@ -108,7 +111,7 @@ class DoubleRatchetCrypto:
         self.state["dh_private"] = priv_hex
         self.state["dh_remote"] = peer_pub_hex
         self.state["root_key"] = rk_bytes.hex()
-
+# Initiator immediately derives its first sending chain key from the peer's public key
         if is_initiator and peer_pub_hex:
             private_key = X25519PrivateKey.from_private_bytes(bytes.fromhex(priv_hex))
             peer_public_key = X25519PublicKey.from_public_bytes(bytes.fromhex(peer_pub_hex))
@@ -117,12 +120,13 @@ class DoubleRatchetCrypto:
             self.state["root_key"] = next_rk.hex()
             self.state["send_chain_key"] = ck_s.hex()
             self.state["recv_chain_key"] = None
-        else:
+        else: # Responder waits for the first incoming packet to trigger DH ratcheting.
             self.state["send_chain_key"] = None
             self.state["recv_chain_key"] = None
 
         return self.state
-
+# Advance the DH ratchet when receiving a new remote public key: save prior send count
+# (PN), reset message counters, update remote DH key, and derive new recv/send chains.
     def dh_ratchet(self, peer_pub_hex: str) -> None:
         if not self.state.get("dh_private") or not self.state.get("root_key"):
             raise ValueError("Ratchet root key or local DH key missing.")
@@ -130,14 +134,14 @@ class DoubleRatchetCrypto:
         self.state["Ns"] = 0
         self.state["Nr"] = 0
         self.state["dh_remote"] = peer_pub_hex
-
+# Derive the new receiving chain key using current local private key and new remote public key.
         priv_key = X25519PrivateKey.from_private_bytes(bytes.fromhex(self.state["dh_private"]))
         remote_pub_key = X25519PublicKey.from_public_bytes(bytes.fromhex(peer_pub_hex))
         rk = bytes.fromhex(self.state["root_key"])
         dh_recv = priv_key.exchange(remote_pub_key)
         rk, ck_r = self._kdf_rk(rk, dh_recv)
         self.state["recv_chain_key"] = ck_r.hex()
-
+# Generate a fresh local DH keypair and derive the next root key and sending chain key.
         new_priv_hex, _ = self._generate_x25519_keypair()
         self.state["dh_private"] = new_priv_hex
         new_priv_key = X25519PrivateKey.from_private_bytes(bytes.fromhex(new_priv_hex))
@@ -145,7 +149,8 @@ class DoubleRatchetCrypto:
         rk, ck_s = self._kdf_rk(rk, dh_send)
         self.state["root_key"] = rk.hex()
         self.state["send_chain_key"] = ck_s.hex()
-
+# Precompute and cache message keys up to `until` so delayed or out-of-order packets
+# can still be decrypted later without losing synchronization.
     def _skip_message_keys(self, until: int) -> None:
         if until - self.state["Nr"] > MAX_SKIP:
             raise ValueError("Exceeded maximum skipped message keys.")
@@ -159,14 +164,14 @@ class DoubleRatchetCrypto:
             self.state["skipped_keys"][skipped_id] = msg_key.hex()
             self.state["Nr"] += 1
         self.state["recv_chain_key"] = ck_r.hex()
-
+# Step the sending chain key forward to get a one-time message key and increment Ns.
     def encrypt(self, plaintext: str) -> Dict[str, Any]:
         if not self.state.get("send_chain_key"):
             raise ValueError("Sending chain key is not established.")
         ck_s = bytes.fromhex(self.state["send_chain_key"])
         next_ck_s, msg_key = self._kdf_ck(ck_s)
         self.state["send_chain_key"] = next_ck_s.hex()
-
+# Build the unencrypted ratchet header and bind it as AES-GCM associated data (AAD).
         header = {
             "dh_pub": self.get_public_key_hex(),
             "pn": self.state["PN"],
@@ -182,7 +187,7 @@ class DoubleRatchetCrypto:
             "nonce": nonce.hex(),
             "ciphertext": ciphertext.hex(),
         }
-
+# Extract header metadata and canonical AAD bytes for authenticated decryption.
     def decrypt(self, packet: Dict[str, Any]) -> str:
         header = packet["header"]
         remote_dh = header["dh_pub"]
@@ -190,7 +195,7 @@ class DoubleRatchetCrypto:
         n = int(header["n"])
         aad = json.dumps(header, sort_keys=True).encode("utf-8")
         skipped_id = f"{remote_dh}:{n}"
-
+# Use a cached skipped key if available; otherwise ratchet DH/receive chain as needed.
         if skipped_id in self.state["skipped_keys"]:
             msg_key = bytes.fromhex(self.state["skipped_keys"].pop(skipped_id))
         else:
@@ -205,7 +210,7 @@ class DoubleRatchetCrypto:
             next_ck_r, msg_key = self._kdf_ck(ck_r)
             self.state["recv_chain_key"] = next_ck_r.hex()
             self.state["Nr"] += 1
-
+# Verify authentication tag and decrypt ciphertext into UTF-8 plaintext.
         plaintext_bytes = AESGCM(msg_key).decrypt(
             bytes.fromhex(packet["nonce"]),
             bytes.fromhex(packet["ciphertext"]),
